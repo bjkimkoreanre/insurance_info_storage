@@ -28,5 +28,15 @@
     "calcDate": "2026-11-05",
     "combos": 6,
     "rows": 2004
+  },
+  {
+    "company": "DB손해보험",
+    "product": "참좋은훼밀리더블플러스종합보험 2607",
+    "productCode": "30636",
+    "file": "DB손해보험_참좋은훼밀리더블플러스종합보험 2607_보험료.xlsx",
+    "path": "contents/DB손해보험_참좋은훼밀리더블플러스종합보험 2607_보험료.xlsx",
+    "calcDate": "2026-11-10",
+    "combos": 1,
+    "rows": 640
   }
 ]
