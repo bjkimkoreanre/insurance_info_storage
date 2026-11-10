@@ -58,5 +58,15 @@
     "calcDate": "2026-11-10",
     "combos": 6,
     "rows": 906
+  },
+  {
+    "company": "현대해상",
+    "product": "무배당현대해상하이바이크운전자보험(Hi2601)",
+    "productCode": "136E",
+    "file": "현대해상_무배당현대해상하이바이크운전자보험(Hi2601)_보험료.xlsx",
+    "path": "contents/현대해상_무배당현대해상하이바이크운전자보험(Hi2601)_보험료.xlsx",
+    "calcDate": "2026-11-10",
+    "combos": 6,
+    "rows": 216
   }
 ]
