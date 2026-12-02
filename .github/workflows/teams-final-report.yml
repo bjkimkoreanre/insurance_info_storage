@@ -1,0 +1,103 @@
+name: insurance-teams-final-v1
+
+# 집계 결과만 Teams Workflows 웹훅으로 1회 전송한다. 자동 재시도 없음.
+# 중복 방지는 caller의 영수증이 담당한다.
+on:
+  repository_dispatch:
+    types: [insurance-teams-final-v1]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.repository == 'rubricbjk-web/insurance_info_storage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate aggregate payload and send Teams card (single attempt)
+        env:
+          PAYLOAD_JSON: ${{ toJson(github.event.client_payload) }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+        run: |
+          node - <<'NODE'
+          (async () => {
+            const fail = (msg) => { console.log('::error::' + msg); process.exitCode = 1; };
+            const FIXED_LINK = 'https://github.com/rubricbjk-web/insurance_info_storage/tree/main';
+            const SKILLS = ['생보_전수', '손보_전수'];
+            const STATUSES = ['complete', 'partial', 'failed'];
+            const COUNTS = ['local', 'published', 'skipped', 'failed', 'unknown', 'missing'];
+            const ALLOWED = new Set(['skill', 'runId', 'status', ...COUNTS]);
+
+            // 1) payload 검증 (값은 로그에 출력하지 않는다)
+            let p;
+            try { p = JSON.parse(process.env.PAYLOAD_JSON || ''); } catch { return fail('payload parse error'); }
+            if (!p || typeof p !== 'object' || Array.isArray(p)) return fail('payload must be an object');
+            const keys = Object.keys(p);
+            if (keys.length !== ALLOWED.size || keys.some((k) => !ALLOWED.has(k))) return fail('payload keys invalid');
+            if (typeof p.skill !== 'string' || !SKILLS.includes(p.skill)) return fail('skill invalid');
+            if (typeof p.status !== 'string' || !STATUSES.includes(p.status)) return fail('status invalid');
+            if (typeof p.runId !== 'string' || !/^[A-Za-z0-9._-]{8,80}$/.test(p.runId)) return fail('runId invalid');
+            for (const c of COUNTS) {
+              if (typeof p[c] !== 'number' || !Number.isSafeInteger(p[c]) || p[c] < 0) return fail('count invalid: ' + c);
+            }
+
+            // 2) 웹훅 URL 검사 (URL은 출력하지 않는다)
+            const raw = process.env.TEAMS_WEBHOOK_URL || '';
+            if (!raw) return fail('webhook secret missing');
+            let u;
+            try { u = new URL(raw); } catch { return fail('webhook url invalid'); }
+            const h = u.hostname.toLowerCase();
+            const hostOk = h.endsWith('.logic.azure.com') || h.endsWith('.api.powerplatform.com');
+            if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443') || !hostOk) {
+              return fail('webhook url not an approved HTTPS Power Automate/Logic Apps endpoint');
+            }
+
+            // 3) 고정 형식 Adaptive Card (발신자 임의 텍스트/URL 없음)
+            const statusKo = { complete: '완료', partial: '일부 완료', failed: '실패' }[p.status];
+            const fact = (title, value) => ({ title, value: String(value) });
+            const card = {
+              type: 'message',
+              attachments: [{
+                contentType: 'application/vnd.microsoft.card.adaptive',
+                contentUrl: null,
+                content: {
+                  $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+                  type: 'AdaptiveCard',
+                  version: '1.4',
+                  body: [
+                    { type: 'TextBlock', size: 'Medium', weight: 'Bolder', wrap: true, text: '보험 정보 수집 최종 집계' },
+                    { type: 'FactSet', facts: [
+                      fact('스킬', p.skill), fact('실행 ID', p.runId), fact('상태', statusKo),
+                      fact('로컬', p.local), fact('게시', p.published), fact('기존 경로 생략', p.skipped),
+                      fact('실패', p.failed), fact('미확인', p.unknown), fact('누락', p.missing),
+                    ] },
+                  ],
+                  actions: [{ type: 'Action.OpenUrl', title: 'GitHub 폴더 열기', url: FIXED_LINK + (p.skill === '생보_전수' ? '/policy/sang/' : '/policy/son/') }],
+                },
+              }],
+            };
+
+            // 4) 단 1회 전송, redirect 금지, 재시도 없음
+            let res;
+            try {
+              res = await fetch(u.href, {
+                method: 'POST',
+                redirect: 'error',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(card),
+                signal: AbortSignal.timeout(30000),
+              });
+            } catch (e) {
+              return fail('request failed (' + (e && e.name ? e.name : 'error') + '); no retry');
+            }
+            const code = res.status;
+            if (code === 401 || code === 403) {
+              return fail('HTTP ' + code + ': webhook rejected (possibly Entra-only). Authentication was not relaxed; no retry.');
+            }
+            if (code >= 200 && code < 300) {
+              console.log('Teams webhook responded HTTP ' + code + ' (accepted for processing only; delivery not confirmed).');
+              return;
+            }
+            return fail('HTTP ' + code + ' from webhook; no retry.');
+          })();
+          NODE
