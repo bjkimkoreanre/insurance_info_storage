@@ -20,13 +20,16 @@ jobs:
           const {tmpdir}=require('node:os');
           const {join}=require('node:path');
           const {execFileSync}=require('node:child_process');
+          const SANG_WORKBOOK_CONTRACT = 'sang-dated-ledger-v1';
+          function sangBook(name){const m=/^생보_전수_다운로드상품_(\d{2})(\d{2})(\d{2})\.xlsx$/.exec(name);if(!m)return false;const y=2000+Number(m[1]),mo=Number(m[2]),d=Number(m[3]),t=new Date(Date.UTC(y,mo-1,d));return t.getUTCFullYear()===y&&t.getUTCMonth()+1===mo&&t.getUTCDate()===d;}
           function folderFor(skill){if(skill==='생보_전수')return 'sang';if(skill==='손보_전수')return 'son';throw Error('생보_전수 또는 손보_전수를 명시해야 합니다.');}
           async function run(){
             const repo='rubricbjk-web/insurance_info_storage';
             if(process.env.GITHUB_REPOSITORY!==repo)throw Error('Unexpected repository');
             const p=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).client_payload;
-            const step=4*1024*1024;
-            if(!p||typeof p.name!=='string'||/[\\/\x00-\x1f\x7f]/.test(p.name)||Buffer.byteLength(p.name)>255||!(/\.pdf$/i.test(p.name)||/상품선정.*\.xlsx$/i.test(p.name))||!Number.isSafeInteger(p.size)||p.size<1||p.size>100*1024*1024||!Array.isArray(p.chunks)||p.chunks.length!==Math.ceil(p.size/step)||!p.chunks.every(x=>typeof x==='string'&&/^[0-9a-f]{40}$/.test(x))||typeof p.digest!=='string'||!/^[0-9a-f]{64}$/.test(p.digest))throw Error('Invalid file manifest');
+            const step=4*1024*1024; // policy-monthly-pdf-receipt-v1
+            const monthly=p.monthlyRun!==undefined;if(monthly&&(!/^r-[0-9a-f]{32}$/.test(p.monthlyRun)||!p.name.toLowerCase().endsWith('.pdf')||p.name!==p.name.normalize('NFC')||p.name.startsWith('.')||/[<>:"|?*\p{C}]/u.test(p.name)))throw Error('Invalid monthly PDF receipt request');
+            if(!p||typeof p.name!=='string'||/[\\/\x00-\x1f\x7f]/.test(p.name)||Buffer.byteLength(p.name)>255||!(/\.pdf$/i.test(p.name)||/상품선정.*\.xlsx$/i.test(p.name)||(p.skill==='생보_전수'&&sangBook(p.name)))||!Number.isSafeInteger(p.size)||p.size<1||p.size>100*1024*1024||!Array.isArray(p.chunks)||p.chunks.length!==Math.ceil(p.size/step)||!p.chunks.every(x=>typeof x==='string'&&/^[0-9a-f]{40}$/.test(x))||typeof p.digest!=='string'||!/^[0-9a-f]{64}$/.test(p.digest))throw Error('Invalid file manifest');
             const dir=mkdtempSync(join(tmpdir(),'sang-push-'));
             const token=process.env.GH_PUSH_TOKEN;
             const env={...process.env,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.https://github.com/.extraheader',GIT_CONFIG_VALUE_0:'AUTHORIZATION: basic '+Buffer.from('x-access-token:'+token).toString('base64')};
@@ -53,6 +56,7 @@ jobs:
                 object=git(['hash-object','-w','--stdin'],bytes);
               }
               git(['read-tree',base]);git(['update-index','--add','--cacheinfo','100644',object,dest]);
+              if(monthly){const folder=folderFor(p.skill),root='.policy-monthly-input/'+folder+'/'+p.monthlyRun,mark=root+'/'+createHash('sha256').update(JSON.stringify([p.name,object])).digest('hex')+'.ok';for(const dirPath of ['.policy-monthly-input','.policy-monthly-input/'+folder,root]){const e=entry(dirPath);if(e&&!e.startsWith('040000 tree '))throw Error('Invalid receipt directory');}if(entry(mark))throw Error('Existing receipt without PDF');const empty=git(['hash-object','-w','--stdin'],Buffer.alloc(0));git(['update-index','--add','--cacheinfo','100644',empty,mark]);}
               const tree=git(['write-tree']);const commit=git(['commit-tree',tree,'-p',base,'-m','Add verified insurance document']);
               try{git(['push','origin',commit+':refs/heads/main']);console.log('Published: https://github.com/'+repo+'/commit/'+commit);return;}
               catch(e){if(fetchMain()===base)throw Error('Push refused: check branch rules and Actions write permission.');await new Promise(r=>setTimeout(r,500+Math.random()*1500));}

@@ -1,0 +1,24 @@
+name: Policy monthly verified retirement
+on:
+  repository_dispatch:
+    types: [policy-monthly-v1]
+permissions:
+  contents: write
+concurrency:
+  group: policy-monthly-finalizer
+  cancel-in-progress: false
+jobs:
+  finalize:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: .github/monthly
+      - name: Verify baseline, publish workbook, conditionally retire tracked files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/monthly/finalize.cjs
