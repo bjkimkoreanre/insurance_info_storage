@@ -1,0 +1,24 @@
+name: Policy monthly verified retirement 0.5.1 # policy-monthly-v1
+on:
+  repository_dispatch:
+    types: [policy-monthly-0501]
+permissions:
+  contents: write
+concurrency:
+  group: policy-monthly-finalizer
+  cancel-in-progress: false
+jobs:
+  finalize:
+    if: github.repository == 'bjkimkoreanre/insurance_info_storage' && github.repository_id == '1483004563' && github.ref == 'refs/heads/main' && github.event.client_payload.repository == 'bjkimkoreanre/insurance_info_storage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: .github/policy-monthly-0501
+      - name: Verify baseline, publish workbook, conditionally retire tracked files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/policy-monthly-0501/finalize.cjs

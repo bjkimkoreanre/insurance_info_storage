@@ -1,0 +1,68 @@
+name: Policy PDF 0.5.1
+on:
+  repository_dispatch:
+    types: [policy-pdf-0501]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'bjkimkoreanre/insurance_info_storage' && github.repository_id == '1483004563' && github.ref == 'refs/heads/main' && github.event.client_payload.repository == 'bjkimkoreanre/insurance_info_storage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify original file and git push
+        env:
+          GH_PUSH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const {readFileSync,mkdtempSync}=require('node:fs');
+          const {createHash}=require('node:crypto');
+          const {tmpdir}=require('node:os');
+          const {join}=require('node:path');
+          const {execFileSync}=require('node:child_process');
+          const SANG_WORKBOOK_CONTRACT = 'sang-dated-ledger-v1';
+          function sangBook(name){const m=/^생보_전수_다운로드상품_(\d{2})(\d{2})(\d{2})\.xlsx$/.exec(name);if(!m)return false;const y=2000+Number(m[1]),mo=Number(m[2]),d=Number(m[3]),t=new Date(Date.UTC(y,mo-1,d));return t.getUTCFullYear()===y&&t.getUTCMonth()+1===mo&&t.getUTCDate()===d;}
+          function folderFor(skill){if(skill==='생보_전수')return 'sang';if(skill==='손보_전수')return 'son';throw Error('생보_전수 또는 손보_전수를 명시해야 합니다.');}
+          async function run(){
+            const repo='bjkimkoreanre/insurance_info_storage';
+            if(!(process.env.GITHUB_REPOSITORY_ID==='1483004563'&&process.env.GITHUB_REPOSITORY_OWNER_ID==='364674144'&&process.env.GITHUB_EVENT_NAME==='repository_dispatch'&&process.env.GITHUB_REF==='refs/heads/main'&&process.env.GITHUB_REPOSITORY===repo))throw Error('Unexpected repository');
+            const p=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).client_payload;
+            const step=4*1024*1024; // policy-monthly-pdf-receipt-v1
+            if(p?.repository!==repo||typeof p.name!=='string'||!p.name.toLowerCase().endsWith('.pdf')||!['손보_전수','생보_전수'].includes(p.skill))throw Error('Wrong repository or monthly request');const monthly=p.monthlyRun!==undefined;if(monthly&&(!/^r-[0-9a-f]{32}$/.test(p.monthlyRun)||!p.name.toLowerCase().endsWith('.pdf')||p.name!==p.name.normalize('NFC')||p.name.startsWith('.')||/[<>:"|?*\p{C}]/u.test(p.name)))throw Error('Invalid monthly PDF receipt request');
+            if(!p||typeof p.name!=='string'||/[\\/\x00-\x1f\x7f]/.test(p.name)||Buffer.byteLength(p.name)>255||!(/\.pdf$/i.test(p.name)||/상품선정.*\.xlsx$/i.test(p.name)||(p.skill==='생보_전수'&&sangBook(p.name)))||!Number.isSafeInteger(p.size)||p.size<1||p.size>100*1024*1024||!Array.isArray(p.chunks)||p.chunks.length!==Math.ceil(p.size/step)||!p.chunks.every(x=>typeof x==='string'&&/^[0-9a-f]{40}$/.test(x))||typeof p.digest!=='string'||!/^[0-9a-f]{64}$/.test(p.digest))throw Error('Invalid file manifest');
+            const dir=mkdtempSync(join(tmpdir(),'sang-push-'));
+            const token=process.env.GH_PUSH_TOKEN;
+            const env={...process.env,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.https://github.com/.extraheader',GIT_CONFIG_VALUE_0:'AUTHORIZATION: basic '+Buffer.from('x-access-token:'+token).toString('base64')};
+            function git(args,input){return execFileSync('git',args,{cwd:dir,env,input,encoding:'utf8',maxBuffer:2**22,stdio:['pipe','pipe','pipe']}).trim();}
+            git(['init','--quiet']);git(['remote','add','origin','https://github.com/'+repo+'.git']);
+            git(['config','remote.origin.promisor','true']);git(['config','remote.origin.partialclonefilter','blob:none']);
+            git(['config','user.name','github-actions[bot]']);git(['config','user.email','41898282+github-actions[bot]@users.noreply.github.com']);
+            const parentPath='policy/'+folderFor(p.skill);const dest=parentPath+'/'+p.name;let object;
+            function fetchMain(){git(['fetch','--quiet','--depth=1','--filter=blob:none','origin','refs/heads/main']);return git(['rev-parse','FETCH_HEAD']);}
+            for(let attempt=0;attempt<8;attempt++){
+              const base=fetchMain();const entry=path=>git(['--literal-pathspecs','ls-tree',base,'--',path]);
+              for(const parent of ['policy',parentPath]){const e=entry(parent);if(e&&!e.startsWith('040000 tree '))throw Error('Parent is not a directory');}
+              if(entry(dest)){console.log('Skipped: destination already exists.');return;}
+              if(!object){
+                const parts=[];
+                for(let i=0;i<p.chunks.length;i++){
+                  const r=await fetch('https://api.github.com/repos/'+repo+'/git/blobs/'+p.chunks[i],{redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'}});
+                  if(!r.ok)throw Error('Git blob read HTTP '+r.status);
+                  const j=await r.json();if(j.encoding!=='base64'||j.sha!==p.chunks[i])throw Error('Unexpected chunk');
+                  const buf=Buffer.from(j.content,'base64');if(buf.length!==Math.min(step,p.size-i*step))throw Error('Chunk length mismatch');parts.push(buf);
+                }
+                const bytes=Buffer.concat(parts);if(bytes.length!==p.size||createHash('sha256').update(bytes).digest('hex')!==p.digest)throw Error('File integrity check failed');
+                if(/\.pdf$/i.test(p.name)?!bytes.subarray(0,1024).includes(Buffer.from('%PDF-')):(bytes.length<4||bytes.readUInt32BE(0)!==0x504b0304))throw Error('Unexpected file signature');
+                object=git(['hash-object','-w','--stdin'],bytes);
+              }
+              git(['read-tree',base]);git(['update-index','--add','--cacheinfo','100644',object,dest]);
+              if(monthly){const folder=folderFor(p.skill),root='.policy-monthly-input/'+folder+'/'+p.monthlyRun,mark=root+'/'+createHash('sha256').update(JSON.stringify([p.name,object])).digest('hex')+'.ok';for(const dirPath of ['.policy-monthly-input','.policy-monthly-input/'+folder,root]){const e=entry(dirPath);if(e&&!e.startsWith('040000 tree '))throw Error('Invalid receipt directory');}if(entry(mark))throw Error('Existing receipt without PDF');const empty=git(['hash-object','-w','--stdin'],Buffer.alloc(0));git(['update-index','--add','--cacheinfo','100644',empty,mark]);}
+              const tree=git(['write-tree']);const commit=git(['commit-tree',tree,'-p',base,'-m','Add verified insurance document']);
+              try{git(['push','origin',commit+':refs/heads/main']);console.log('Published: https://github.com/'+repo+'/commit/'+commit);return;}
+              catch(e){if(fetchMain()===base)throw Error('Push refused: check branch rules and Actions write permission.');await new Promise(r=>setTimeout(r,500+Math.random()*1500));}
+            }
+            throw Error('Concurrent updates; no forced push. Check destination before retrying.');
+          }
+          run().catch(e=>{console.error(e.message.startsWith('Command failed')?'Git operation failed.':e.message);process.exitCode=1;});
+          NODE
