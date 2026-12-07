@@ -1,0 +1,68 @@
+name: Recover approved Son workbook 2026-12-04
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: policy-monthly-finalizer
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: github.repository == 'bjkimkoreanre/insurance_info_storage' && github.repository_id == '1483004563' && github.ref == 'refs/heads/main' && github.actor == 'bjkimkoreanre'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: .github/policy-monthly-0501
+      - name: Recover original verified workbook and receipt, no policy deletions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/son-monthly-recovery.cjs" <<'NODE'
+          'use strict';
+          const {calc,V}=require(process.cwd()+'/.github/policy-monthly-0501/planner.cjs'),{createHash}=require('node:crypto'),fs=require('node:fs'),cp=require('node:child_process'),os=require('node:os'),path=require('node:path');
+          const repo='bjkimkoreanre/insurance_info_storage',url='https://api.github.com/repos/'+repo,hex=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s),A=(v,msg)=>{if(!v)throw Error(msg)},git=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');
+          async function api(p,method='GET',data){
+           const ep=p.split('?')[0],safe=method==='GET'||(method==='POST'&&p==='/git/blobs');
+           for(let i=0;i<(safe?4:1);i++){
+            let r;try{r=await fetch(url+p,{method,redirect:'error',signal:AbortSignal.timeout(25000),headers:{Authorization:'Bearer '+process.env.GH_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});}catch{if(!safe||i===3)throw Error(method+' '+ep+' network failure: check remote');}
+            if(r?.ok){try{return await r.json();}catch{if(!safe||i===3)throw Error(method+' '+ep+' unreadable response: check remote');}}
+            if(r&&!r.ok&&!([500,502,503,504].includes(r.status)&&safe&&i<3))throw Error(method+' '+ep+' HTTP '+r.status+'; no unsafe retry');
+            console.log('Transient '+method+' '+ep+'; bounded retry '+(i+1));await new Promise(ok=>setTimeout(ok,1000*2**i));
+           }
+           throw Error('safe retry exhausted');
+          }
+          async function treeAt(commit,dirs){A(hex(commit),'bad commit');let t=(await api('/git/commits/'+commit)).tree.sha; for(const part of [...dirs,null]){const x=await api('/git/trees/'+t);A(x.sha===t&&x.truncated===false,'incomplete Git tree');if(part===null)return new Map(x.tree.map(e=>[e.path,{mode:e.mode,blob:e.sha}]));const e=x.tree.find(e=>e.path===part);if(!e)return new Map();A(e.type==='tree'&&e.mode==='040000','parent not a directory');t=e.sha;}}
+          async function bytes(sha,max){A(hex(sha),'bad blob ID');const o=await api('/git/blobs/'+sha);A(o.sha===sha&&o.encoding==='base64'&&o.size<=max,'bad blob or size');const b=Buffer.from(o.content,'base64');A(b.length===o.size&&git(b)===sha,'blob verification failed');return b;}
+          async function head(){return (await api('/git/ref/heads/main')).object.sha}
+          async function commit(parent,entries,message){
+           A(await head()===parent,'main changed; do not write');
+           const scope=new Set(['policy/son/손보_전수_20261204.xlsx','.policy-monthly/son/pending.json','.policy-monthly/son/state.json','.policy-monthly/son/receipt-r-a13bc0cf0dd53e2809c0fe4e5dfd8e58.json']);
+           for(const e of entries)A(e.mode==='100644'&&e.type==='blob'&&scope.has(e.path)&&(hex(e.sha)||e.sha===null&&e.path==='.policy-monthly/son/pending.json'),'out-of-scope change');
+           const meta=await api('/git/commits/'+parent);A(meta.sha===parent&&hex(meta.tree?.sha),'parent tree mismatch');
+           const tree=await api('/git/trees','POST',{base_tree:meta.tree.sha,tree:entries});A(hex(tree.sha),'created tree unconfirmed');
+           const c=await api('/git/commits','POST',{message,tree:tree.sha,parents:[parent]});A(hex(c.sha)&&c.parents?.length===1&&c.parents[0].sha===parent&&c.tree?.sha===tree.sha,'created commit unconfirmed');
+           console.log('Candidate '+c.sha+'; expected main '+parent);
+           A(await head()===parent,'main moved before update');
+           const ref=await api('/git/refs/heads/main','PATCH',{sha:c.sha,force:false});A(ref.object?.sha===c.sha&&await head()===c.sha,'ref update not confirmed');return c.sha;
+          }
+          const entry=(p,s)=>({path:p,mode:'100644',type:'blob',sha:s});async function jsonBlob(o){const b=Buffer.from(JSON.stringify(o));const x=await api('/git/blobs','POST',{content:b.toString('base64'),encoding:'base64'});A(x.sha===git(b),'created JSON blob fingerprint mismatch');return x.sha;}
+          async function run(){A(process.env.GITHUB_REPOSITORY===repo&&process.env.GITHUB_REPOSITORY_ID==='1483004563'&&process.env.GITHUB_REPOSITORY_OWNER_ID==='364674144'&&process.env.GITHUB_EVENT_NAME==='workflow_dispatch'&&process.env.GITHUB_REF==='refs/heads/main'&&process.env.GITHUB_ACTOR==='bjkimkoreanre'&&process.env.GITHUB_TRIGGERING_ACTOR==='bjkimkoreanre','unexpected repository/ref/actor');
+          const deploy=process.env.GITHUB_SHA;A(hex(deploy),'bad recovery revision');
+          const a=await api('/actions/runs/47837429948');A(a.id===47837429948&&a.head_sha==='ed418b5eff905a5239d36dca744e11d57b96acd5'&&a.run_attempt===2&&a.status==='completed'&&a.conclusion==='failure'&&a.event==='repository_dispatch'&&a.path==='.github/workflows/policy-monthly-0501.yml'&&a.actor?.login==='bjkimkoreanre-policy-publisher[bot]','original action identity or failure changed');
+          const changed=await api('/commits/'+deploy);A(changed.sha===deploy&&changed.parents?.length===1&&changed.parents[0].sha==='ed418b5eff905a5239d36dca744e11d57b96acd5'&&changed.files?.length===1&&changed.files[0].filename==='.github/workflows/policy-son-20261204-recovery.yml'&&changed.files[0].status==='added','unexpected changes after original verified head');
+          const approved={'.github/policy-monthly-0501/planner.cjs':'12954bab8c2d4c25faaeb218757594f83f494120','.github/policy-monthly-0501/verify_book.py':'21fb0b0cda74a9e199f51f3255ea2101950d92d8'};
+          for(const [file,blob] of Object.entries(approved))A(git(fs.readFileSync(file))===blob,'original verifier fingerprint changed');
+          const q={repository:repo,contract:V,plan:'00dbb68aacb916e12b5cabb04221a76278a58674',expectedHead:deploy};
+          A(q?.repository===repo&&q.contract===V&&hex(q.plan)&&hex(q.expectedHead),'bad dispatch');const p=JSON.parse(await bytes(q.plan,8*1024*1024));A(p?.repository===repo&&p.contract===V&&['son','sang'].includes(p.mode)&&/^r-[0-9a-f]{32}$/.test(p.run)&&hex(p.base),'bad plan');A(p.mode==='son'&&p.run==='r-a13bc0cf0dd53e2809c0fe4e5dfd8e58'&&p.base==='92820a134a4629d8b8d99cb6ebb463a61f141e1c'&&p.day==='20261204'&&p.book?.blob==='aa1efb0eb56683041dd1b819204d2adf1fc25958'&&p.rows?.length===127&&p.expectedRemove?.length===0,'original son plan fingerprint or scope changed');const dirs=['policy',p.mode],rt='.policy-monthly/'+p.mode+'/',prefix=dirs.join('/')+'/';const H=await head(),ledger=await treeAt(H,['.policy-monthly',p.mode]),cur=ledger.get('state.json'),pending=ledger.get('pending.json'),rec='receipt-'+p.run+'.json';if(ledger.has(rec)){const r=JSON.parse(await bytes(ledger.get(rec).blob,100000));A(r.plan===q.plan,'runId reused');console.log('Already finalized, no write.');return;}let before=H,phaseA=H,bundle,pendingBundle=null;if(pending){pendingBundle=JSON.parse(await bytes(pending.blob,24*1024*1024));const ac=await api('/git/commits/'+H);A(pendingBundle.plan===q.plan&&ac.parents.length===1&&ac.parents[0].sha===q.expectedHead&&pendingBundle.before===q.expectedHead,'pending transaction/head mismatch');before=q.expectedHead;}else A(H===q.expectedHead,'stale dispatch');if(before!==p.base){const comp=await api('/compare/'+p.base+'...'+before+'?per_page=1');A(comp.merge_base_commit?.sha===p.base,'not an ancestor');}const beforeLed=await treeAt(before,['.policy-monthly',p.mode]);A(!beforeLed.has('pending.json')&&(beforeLed.get('state.json')?.blob||null)===(cur?.blob||null),'state changed after preview');const atBase=await treeAt(p.base,dirs),now=await treeAt(before,dirs),oldLed=await treeAt(p.base,['.policy-monthly',p.mode]);A((oldLed.get('state.json')?.blob||null)===(cur?.blob||null),'stale baseline');if(!cur)A(!beforeLed.size&&!oldLed.size,'cannot reset ownership');const prev=cur?JSON.parse(await bytes(cur.blob,12*1024*1024)):null;const result=calc(p,prev,atBase,now);const prior=new Set((prev?.owned||[]).map(d=>d.name)),marks=await treeAt(before,['.policy-monthly-input',p.mode,p.run]);for(const d of result.state.owned.filter(x=>x.kind==='pdf'&&!prior.has(x.name))){const tag=createHash('sha256').update(JSON.stringify([d.name,d.blob])).digest('hex')+'.ok',e=marks.get(tag);A(e?.mode==='100644'&&e.blob===git(Buffer.alloc(0)),'no same-run PDF publication receipt: '+d.name);}
+          const deletions=result.removed.map(o=>({name:o.name,blob:o.blob}));A(Array.isArray(p.expectedRemove)&&p.expectedRemove.length===deletions.length&&deletions.every((x,i)=>p.expectedRemove[i]?.name===x.name&&p.expectedRemove[i]?.blob===x.blob),'preview differs from server: no writes');A(!prev&&deletions.length===0&&result.state.owned.length===353,'recovery must be first append-only with all 352 PDFs');const book=await bytes(p.book.blob,16*1024*1024);const temp=fs.mkdtempSync(path.join(os.tmpdir(),'policy-verify-'));try{fs.writeFileSync(path.join(temp,'book.xlsx'),book);fs.writeFileSync(path.join(temp,'plan.json'),JSON.stringify(p));cp.execFileSync('python3',[path.join(process.cwd(),'.github','policy-monthly-0501','verify_book.py'),temp],{stdio:'inherit'});}finally{fs.rmSync(temp,{recursive:true,force:true});}
+          console.log('Verified planned retirements:',JSON.stringify(deletions));bundle={plan:q.plan,before,state:result.state,remove:deletions};if(pending){A(JSON.stringify(bundle)===JSON.stringify(pendingBundle),'pending does not match freshly verified plan');}else{const b=await jsonBlob(bundle);phaseA=await commit(H,[entry(prefix+p.book.name,p.book.blob),entry(rt+'pending.json',b)],'Verify monthly workbook before retirement: '+p.run);}
+          A(await head()===phaseA,'main moved: preserve pending');const snapshot=await treeAt(phaseA,dirs);for(const f of [...bundle.state.owned,...bundle.remove])A(snapshot.get(f.name)?.mode==='100644'&&snapshot.get(f.name).blob===f.blob,'verification conflict '+f.name);const keep=new Set(bundle.state.owned.map(x=>x.name));A(bundle.remove.every(x=>!keep.has(x.name)),'shared/active path');const state=await jsonBlob(bundle.state),receipt=await jsonBlob({repository:repo,contract:V,run:p.run,plan:q.plan,verifiedCommit:phaseA,removed:bundle.remove.length,state});const done=await commit(phaseA,[...bundle.remove.map(x=>entry(prefix+x.name,null)),entry(rt+'state.json',state),entry(rt+rec,receipt),entry(rt+'pending.json',null)],'Finalize monthly policy snapshot: '+p.run);const final=await treeAt(done,dirs);for(const f of bundle.state.owned)A(final.get(f.name)?.blob===f.blob,'final verification failed');for(const f of bundle.remove)A(!final.has(f.name),'removal not verified');console.log('Confirmed commit: '+done+'; removals: '+bundle.remove.length);}
+          if(require.main===module)run().catch(e=>{console.error(e.message);process.exitCode=1});
+          NODE
+          node "$RUNNER_TEMP/son-monthly-recovery.cjs"
